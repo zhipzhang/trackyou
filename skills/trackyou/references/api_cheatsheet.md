@@ -1,0 +1,165 @@
+# Trackyou API Cheatsheet
+
+## `Tracker`
+
+```python
+from trackyou import FileSpec, Manifest, Tracker, run_isolated_step
+
+with Tracker(
+    manifest_path,          # Path | str to manifest.json
+    name="stage_name",      # Logical stage/target name (checked against existing manifest)
+    workspace=workdir,      # Optional root for portable sibling relative POSIX paths
+    metadata={"target": "J1234"},  # Descriptive cover info only (NOT part of cache key)
+    file_check="hybrid",    # "hybrid" | "sha256" | "size_mtime" | "nonempty"
+    code_check="record",    # "record" | "invalidate" | "off" (for tracker.run)
+    float_tol=None,         # None | float | {"param_name": abs_tol} (rel_tol=0.0)
+    clean_before_rerun=False,
+    lock=False,             # True requires `with Tracker(...) as tracker:` (lock-before-read)
+    dry_run=False,
+    force=False,
+) as tracker:
+    ...
+    manifest = tracker.finish(
+        products={"clean_events": clean_path},
+        summary={"n_events": 1234},
+        prune_unseen_steps=False,
+    )
+```
+
+## Entry Point 1: `with tracker.step(...) as step:`
+
+```python
+with tracker.step(
+    "extract",
+    program="gtselect",             # Optional; sets kind="command" for execution identity
+    params={"emin": 100.0, "rad": 15.0},
+    inputs={"sc": FileSpec(sc_path, check="size_mtime"), "photons": list_path},
+    outputs={"evfile": ev_gti_path},  # Pre-declaring is preferred; dynamic set_outputs also supported
+    depends_on=None,                # Optional list of upstream step_ids in same manifest
+    version="1",
+    file_check=None,                # Optional step-level override
+    float_tol=None,                 # Optional step-level override
+    clean_before_rerun=None,        # Optional step-level override
+    require_outputs=True,
+    force=False,
+    reuse_if=None,                  # Optional veto: (prev_record) -> bool | (bool, str)
+    match_override=None,            # Optional override: (prev_record, step_spec) -> (bool, str) | None
+) as step:
+    if step.should_run:             # Always False in dry_run! Use step.would_run for plan
+        tmp = step.temp_path(ev_gti_path)  # Only allowed when step.should_run is True
+        ...
+        step.record_command(
+            program="gtselect",
+            argv=argv,
+            shell=shell_str,
+            cwd=work_dir,
+            returncode=0,
+            log_file=log_path,
+            elapsed_seconds=12.4,
+        )
+        step.set_result({"n_events": 48291})
+
+ev_path = step.outputs["evfile"].path
+n_events = step.result["n_events"]
+```
+
+## Entry Point 2: `tracker.run_command(...)`
+
+```python
+rec = tracker.run_command(
+    "gtltcube",
+    argv=["gtltcube", f"evfile={ev}", f"scfile={sc}", f"outfile={out}"],
+    params={"zmax": 90.0, "dcostheta": 0.025, "binsz": 1.0},  # Omit to use argv as params
+    inputs={"evfile": ev, "scfile": FileSpec(sc, check="size_mtime")},
+    outputs={"ltcube": out},
+    depends_on=["extract"],
+    cwd=work_dir,
+    env={"PFILES": f"{tmp_pfiles};{sys_pfiles}"},
+    log_file=logs_dir / "gtltcube.log",
+    timeout=None,
+    version="1",
+)
+```
+
+## Entry Point 3: `tracker.run(...)`
+
+```python
+rec = tracker.run(
+    "baseline_fit",
+    run_baseline_fn,
+    call_args=(roi_dir,),
+    call_kwargs={"emin": 100.0, "gta_verbosity": 2},  # Passed directly to fn
+    params={"emin": 100.0, "free_radius": 5.0},       # Strictly canonicalized cache key
+    inputs={"evfile": ev_path, "ltcube": FileSpec(ltcube_path, check="size_mtime")},
+    outputs={"roi_xml": xml_path},
+    depends_on=None,
+    version="1",
+    code_check="record",
+)
+fit_summary = rec.result  # Restored automatically from manifest.json on reuse
+```
+
+## Entry Point 4: Parallel Fan-Out (`ProcessPoolExecutor`)
+
+```python
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from trackyou import run_isolated_step
+
+pending = []
+for chunk in planned_chunks:
+    dec = tracker.check_step(
+        f"chunk:{chunk.id}",
+        fn=build_chunk,
+        params=chunk_params,
+        inputs={"sc": FileSpec(sc_path, check="size_mtime")},
+        outputs={"ltcube": chunk.path},
+        version="1",
+        match_override=forward_extend_override,
+    )
+    if dec.reusable:
+        tracker.reuse_step(dec)
+    else:
+        tracker.start_step(f"chunk:{chunk.id}", clean_before_rerun=True)
+        pending.append((chunk, chunk_params, dec.reason))
+
+with ProcessPoolExecutor(max_workers=n_jobs) as pool:
+    futs = {
+        pool.submit(
+            run_isolated_step,
+            f"chunk:{chunk.id}",
+            build_chunk,
+            call_args=(chunk.tstart, chunk.tend, chunk.path),
+            params=cparams,
+            inputs={"sc": FileSpec(sc_path, check="size_mtime")},
+            outputs={"ltcube": chunk.path},
+            base_dir=tracker.base_dir,
+            workspace=tracker.workspace,
+            version="1",
+            reason=reason,
+        ): f"chunk:{chunk.id}"
+        for chunk, cparams, reason in pending
+    }
+    for fut in as_completed(futs):
+        tracker.record_step(fut.result())
+```
+
+## Downstream Loading & Verification (`Manifest`)
+
+```python
+upstream = Manifest.load(
+    stage1_dir / "manifest.json",
+    workspace=workdir,
+    require_ready=True,   # Raises ManifestNotReadyError unless top-level AND all steps are ready
+)
+evfile = upstream.resolve_path(upstream.products["evfile"])
+issues = upstream.verify_outputs(active_only=False)  # [] means all outputs intact on disk
+```
+
+## Key Exceptions
+
+- `ManifestError` (`SchemaVersionError`, `ManifestMismatchError`, `ManifestCorruptError`, `ManifestNotReadyError`)
+- `LockContentionError`
+- `DependencyError`
+- `OutputValidationError`
+- `InputMutationError`
+- `CommandExecutionError` (carries `.record`)
