@@ -1,20 +1,20 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "trackyou"
+name = "zzp-trackyou"
 version = "0.1.0"
 description = "Lightweight manifest provenance and in-place incremental reuse for scientific Python workflows"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
-authors = [{ name = "trackyou contributors" }]
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Zhipeng Zhang" }]
 keywords = ["science", "workflow", "manifest", "provenance", "reproducibility", "caching"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: POSIX",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
@@ -24,6 +24,11 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/zhipzhang/trackyou"
+Repository = "https://github.com/zhipzhang/trackyou"
+Issues = "https://github.com/zhipzhang/trackyou/issues"
 
 [project.optional-dependencies]
 dev = [

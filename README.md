@@ -61,6 +61,12 @@ with Tracker(
 ## Installation
 
 ```bash
+pip install zzp-trackyou
+```
+
+For local development (editable install):
+
+```bash
 pip install -e .
 ```
 
@@ -86,4 +92,4 @@ Build the Sphinx documentation locally:
 make -C docs html
 ```
 
-The design specification lives in [docs/SPEC.md](docs/SPEC.md).
+The design specification lives in [docs/SPEC.md](https://github.com/zhipzhang/trackyou/blob/main/docs/SPEC.md).
