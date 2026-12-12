@@ -10,9 +10,10 @@ description: >-
 
 # Trackyou Integration & Refactoring Guide
 
-`trackyou` is a zero-dependency Python (`>=3.10`) library providing clean,
-latest-state `manifest.json` provenance and crash-safe in-place incremental
-reuse. Source repository: `/Users/zhipz/CodeProjects/Trackyou`.
+`trackyou` (PyPI package: `zzp-trackyou`, imported as `trackyou`) is a
+zero-dependency Python (`>=3.10`) library providing clean, latest-state
+`manifest.json` provenance and crash-safe in-place incremental reuse.
+Source repository: `/Users/zhipz/CodeProjects/Trackyou` (`https://github.com/zhipzhang/trackyou`).
 
 For full method signatures and edge-case rules, read
 [api_cheatsheet.md](./references/api_cheatsheet.md).
@@ -26,8 +27,14 @@ environment:
 python -c "import trackyou; print(trackyou.__file__)"
 ```
 
-If missing, install in editable mode (no build-isolation network calls needed if
-`setuptools` is already installed, or use standard editable install):
+If missing, install from PyPI (recommended on any machine, server, or new
+virtual environment):
+
+```bash
+pip install zzp-trackyou
+```
+
+Or, for local development on this machine, install in editable mode:
 
 ```bash
 pip install -e /Users/zhipz/CodeProjects/Trackyou
