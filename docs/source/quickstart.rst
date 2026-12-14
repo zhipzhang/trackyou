@@ -75,6 +75,34 @@ external command step followed by a core Python computation step.
    print(manifest.status)          # "completed" on first run, "reused" on second run
    print(stats.result)             # {"mean": 32.5, "n_kept": 2, "n_total": 3}
 
+Decorator Style (``@track``)
+----------------------------
+
+If your workflow consists mainly of Python functions and you prefer not to
+repeat ``params`` and ``inputs``/``outputs`` at every call site, decorate the
+functions once with :func:`~trackyou.track`:
+
+.. code-block:: python
+
+   from pathlib import Path
+   from trackyou import FileSpec, Tracker, track
+
+   @track(inputs="clean_path", ignore="verbose")
+   def compute_stats(clean_path: Path, threshold: float = 20.0, verbose: bool = False) -> dict[str, float]:
+       values = [float(line) for line in clean_path.read_text().splitlines() if line]
+       kept = [v for v in values if v >= threshold]
+       return {"n_total": len(values), "n_kept": len(kept), "mean": sum(kept) / len(kept)}
+
+   with Tracker(workdir / "manifest.json", name="spectral_prep", workspace=workdir) as tracker:
+       # Active tracker is picked up automatically; threshold is captured in params
+       summary = compute_stats(FileSpec(clean_file, check="hybrid"), threshold=20.0, verbose=True)
+       tracker.finish(summary=summary)
+
+Outside a ``with Tracker(...)`` block, ``@track``-decorated functions execute
+directly as plain Python functions (pass ``require_tracker=True`` to forbid
+untracked calls). See :doc:`recipes` for output path templates, loop
+``step_id`` formatting, and ``@tracker.task(...)``.
+
 Inspecting the Resulting ``manifest.json``
 ------------------------------------------
 

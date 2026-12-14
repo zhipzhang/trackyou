@@ -186,3 +186,77 @@ produces both disk products and a structured scientific fit summary:
            products={"roi_xml": roi_dir / "roi_baseline_00.xml"},
            summary=fit_summary,
        )
+
+Recipe 4: Automatic Parameter Tracking with ``@track`` and ``@tracker.task``
+----------------------------------------------------------------------------
+
+For Python-heavy analysis modules, :func:`~trackyou.track` binds to the active
+``with Tracker(...)`` context (via :func:`~trackyou.current_tracker`) and
+automatically collects all non-file, non-ignored function arguments—including
+defaults—into step ``params``. Three output styles are supported:
+
+.. code-block:: python
+
+   from pathlib import Path
+   from trackyou import FileSpec, Tracker, track
+
+   # Pattern A: Output file path passed as a function parameter
+   @track(inputs="raw", outputs="clean_path", ignore=("n_jobs", "verbose"))
+   def extract(raw: Path, clean_path: Path, emin: float = 100.0, n_jobs: int = 1, verbose: bool = False):
+       # FileSpec values passed by callers are automatically unwrapped to Path inside fn
+       clean_path.write_text(f"emin={emin}\n", encoding="utf-8")
+       return {"emin": emin}
+
+   # Pattern B: Output directory parameter + path templates (or FileSpec / callable)
+   @track(
+       step_id="fit_{band}",
+       inputs="clean_path",
+       outputs={
+           "plot": "{out_dir}/fit_{band}.png",
+           "table": FileSpec("{out_dir}/fit_{band}.csv", check="sha256"),
+       },
+       ignore="out_dir",
+       depends_on="extract",
+   )
+   def fit_band(band: str, clean_path: Path, out_dir: Path, model: str = "LogParabola"):
+       out_dir.mkdir(parents=True, exist_ok=True)
+       (out_dir / f"fit_{band}.png").write_text("png", encoding="utf-8")
+       (out_dir / f"fit_{band}.csv").write_text("x,y\n1,2\n", encoding="utf-8")
+       return {"band": band, "model": model}
+
+   # Pattern C: Pure JSON return value (no disk outputs; bare @track works too)
+   @track(depends_on=("fit_low", "fit_high"))
+   def combine_bands(scale: float = 1.0) -> dict[str, float]:
+       return {"combined_scale": scale}
+
+   with Tracker(workdir / "manifest.json", name="multi_band", workspace=workdir, lock=True) as tracker:
+       extract(FileSpec(raw_file, check="size_mtime"), workdir / "clean.dat", emin=200.0, n_jobs=8)
+       for band in ("low", "high"):
+           fit_band(band=band, clean_path=workdir / "clean.dat", out_dir=workdir / "out")
+       summary = combine_bands(scale=1.5)
+       tracker.finish(summary=summary)
+
+To inspect the :class:`~trackyou.StepRecord` produced by the most recent call,
+read ``fn.last_record`` or pass ``return_record=True``. Inside a single script
+you can also bind directly to a specific tracker instance via
+``@tracker.task(...)``.
+
+For dynamic multi-file inputs (such as a list of observation files), ``inputs``
+and ``outputs`` also accept either a **callable returning a mapping** or a
+**sequence/mapping parameter name** directly:
+
+.. code-block:: python
+
+   # Option 1: Callable resolver for custom logical keys (e.g. file stems)
+   @track(
+       inputs=lambda dl3_files: {Path(p).stem: FileSpec(p, check="size_mtime") for p in dl3_files},
+       outputs=lambda out_path: {"bkg2d": out_path},
+       ignore=("dl3_files", "out_path"),
+   )
+   def build_bkg2d(dl3_files: list[Path], out_path: Path, emin: float = 0.1):
+       ...
+
+   # Option 2: Pass a list[Path] or dict[str, Path] parameter name directly
+   @track(inputs="dl3_files", outputs={"bkg2d": "{out_path}"}, ignore="out_path")
+   def build_bkg2d_simple(dl3_files: list[Path], out_path: Path, emin: float = 0.1):
+       ...

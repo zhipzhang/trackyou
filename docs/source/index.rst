@@ -20,13 +20,15 @@ Key Properties
 - **Crash-safe state machine**: persists ``status="running"`` before touching
   outputs, optionally cleans stale outputs (``clean_before_rerun``), supports
   atomic temp-file promotion (``step.temp_path``), and checkpoints after each step.
-- **Three explicit Python entry points**:
+- **Four explicit Python entry points**:
 
   1. ``with tracker.step(...) as step:`` — wrap custom code or external runners
      (SAS, Docker, Fermitools, etc.)
   2. ``tracker.run_command(...)`` — launch subprocesses with log capture and reuse
   3. ``tracker.run(...)`` — track core Python functions with AST code hashes and
      JSON ``result`` caching
+  4. ``@track(...)`` / ``@tracker.task(...)`` — decorate Python functions to
+     automatically capture parameters, inputs, and outputs from call signatures
 
 - **First-class dependency propagation**: intra-manifest ``depends_on`` (with
   ``dry_run`` cascading and non-file ``result`` invalidation) plus cross-manifest

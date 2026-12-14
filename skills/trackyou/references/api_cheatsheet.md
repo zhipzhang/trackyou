@@ -99,7 +99,42 @@ rec = tracker.run(
 fit_summary = rec.result  # Restored automatically from manifest.json on reuse
 ```
 
-## Entry Point 4: Parallel Fan-Out (`ProcessPoolExecutor`)
+## Entry Point 4: `@track(...)` & `@tracker.task(...)` Decorators
+
+```python
+from pathlib import Path
+from trackyou import FileSpec, Tracker, current_tracker, track
+
+# Pattern A: param names (single str or tuple), auto-collects remaining params + defaults
+@track(inputs="raw", outputs="clean_path", ignore=("n_jobs", "verbose"))
+def extract(raw: Path, clean_path: Path, emin: float = 100.0, n_jobs: int = 1, verbose: bool = False):
+    clean_path.write_text(f"emin={emin}\n")  # FileSpec is automatically unwrapped to Path
+    return {"emin": emin}
+
+# Pattern B: dynamic callable / path templates for multi-file inputs & outputs
+@track(
+    step_id="bkg_{band}",
+    inputs=lambda dl3_files: {Path(p).stem: FileSpec(p, check="size_mtime") for p in dl3_files},
+    outputs={"bkg2d": "{out_dir}/bkg_{band}.fits"},
+    ignore=("dl3_files", "out_dir"),
+    depends_on="extract",
+)
+def build_bkg2d(band: str, dl3_files: list[Path], out_dir: Path, emin: float = 0.1):
+    ...
+    return {"band": band}
+
+# Pattern C: bare @track for pure JSON return (no disk outputs)
+@track
+def compute_metric(alpha: float, beta: float = 1.0) -> dict[str, float]:
+    return {"score": alpha * 2.0 + beta}
+
+# Sequence/Mapping file params also expand automatically (e.g. inputs="dl3_files" with list[Path] or dict[str, Path])
+# Outside `with Tracker(...)`, @track runs the original function directly (set require_tracker=True to forbid).
+# Inspect the last StepRecord via `extract.last_record` or pass `return_record=True`.
+# Use `@tracker.task(...)` to bind directly to a specific Tracker instance.
+```
+
+## Entry Point 5: Parallel Fan-Out (`ProcessPoolExecutor`)
 
 ```python
 from concurrent.futures import ProcessPoolExecutor, as_completed

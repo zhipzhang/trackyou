@@ -7,6 +7,7 @@ import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
+from contextvars import ContextVar, Token
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from trackyou.codehash import (
     compute_function_code_hash,
     validate_code_check,
 )
+from trackyou.decorator import FileDecl, track
 from trackyou.errors import (
     CommandExecutionError,
     ManifestCorruptError,
@@ -56,6 +58,15 @@ from trackyou.runner import (
     verify_inputs_stable,
 )
 from trackyou.sanitize import FloatTolerance, sanitize_params, sanitize_value
+
+_CURRENT_TRACKER: ContextVar[Tracker | None] = ContextVar(
+    "trackyou_current_tracker", default=None
+)
+
+
+def current_tracker() -> Tracker | None:
+    """Return the active :class:`Tracker` inside a ``with Tracker(...)`` block, or ``None``."""
+    return _CURRENT_TRACKER.get()
 
 
 class Step:
@@ -513,6 +524,7 @@ class Tracker:
         self._started_pending: set[str] = set()
         self._products: dict[str, Any] | None = None
         self._summary: dict[str, Any] | None = None
+        self._ctx_tokens: list[Token[Tracker | None]] = []
         self.previous: Manifest | None = None
 
         if not self.lock:
@@ -571,6 +583,7 @@ class Tracker:
                 raise
         elif self.lock and self.dry_run:
             self.previous = self._load_previous()
+        self._ctx_tokens.append(_CURRENT_TRACKER.set(self))
         return self
 
     def _release_lock(self) -> None:
@@ -597,6 +610,8 @@ class Tracker:
             elif not self._finished:
                 self.finish()
         finally:
+            if self._ctx_tokens:
+                _CURRENT_TRACKER.reset(self._ctx_tokens.pop())
             self._release_lock()
         return None
 
@@ -1343,6 +1358,48 @@ class Tracker:
                     step.set_result(res)
         assert step.record is not None
         return step.record
+
+    def task(
+        self,
+        _fn: Callable[..., Any] | None = None,
+        *,
+        step_id: str | Callable[..., str] | None = None,
+        inputs: FileDecl | None = None,
+        outputs: FileDecl | None = None,
+        ignore: str | Sequence[str] | None = None,
+        depends_on: str | Sequence[str] | Callable[..., Sequence[str]] | None = None,
+        version: str | None = None,
+        code_check: CodeCheck | None = None,
+        file_check: FileCheck | None = None,
+        float_tol: FloatTolerance = None,
+        clean_before_rerun: bool | None = None,
+        require_outputs: bool = True,
+        force: bool = False,
+        reuse_if: ReuseVetoFn | None = None,
+        match_override: MatchOverrideFn | None = None,
+        return_record: bool = False,
+    ) -> Any:
+        """Bind a :func:`~trackyou.track` decorator directly to this :class:`Tracker` instance."""
+        return track(
+            _fn,
+            step_id=step_id,
+            inputs=inputs,
+            outputs=outputs,
+            ignore=ignore,
+            depends_on=depends_on,
+            version=version,
+            code_check=code_check,
+            file_check=file_check,
+            float_tol=float_tol,
+            clean_before_rerun=clean_before_rerun,
+            require_outputs=require_outputs,
+            force=force,
+            reuse_if=reuse_if,
+            match_override=match_override,
+            return_record=return_record,
+            require_tracker=True,
+            tracker=self,
+        )
 
     def fail(self, error: str) -> Manifest:
         """Persist a ``status="failed"`` manifest checkpoint."""

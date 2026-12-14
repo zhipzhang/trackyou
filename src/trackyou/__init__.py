@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from trackyou.codehash import CodeCheck, callable_qualname, compute_function_code_hash
+from trackyou.decorator import track
 from trackyou.errors import (
     CommandExecutionError,
     DependencyError,
@@ -37,9 +38,9 @@ from trackyou.paths import (
 )
 from trackyou.runner import format_shell_command, run_isolated_step
 from trackyou.sanitize import FloatTolerance, diff_params, sanitize_params, sanitize_value
-from trackyou.tracker import Step, Tracker
+from trackyou.tracker import Step, Tracker, current_tracker
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "MANIFEST_SCHEMA_VERSION",
@@ -75,6 +76,7 @@ __all__ = [
     "callable_qualname",
     "compute_function_code_hash",
     "compute_sha256",
+    "current_tracker",
     "diff_params",
     "exclusive_lock",
     "format_shell_command",
@@ -85,6 +87,7 @@ __all__ = [
     "run_isolated_step",
     "sanitize_params",
     "sanitize_value",
+    "track",
     "utc_now_iso",
     "workspace_relative_path",
 ]

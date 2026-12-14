@@ -12,6 +12,10 @@ Core Tracking
    :members:
    :undoc-members:
 
+.. autofunction:: trackyou.track
+
+.. autofunction:: trackyou.current_tracker
+
 Data Models & Manifests
 -----------------------
 
