@@ -361,3 +361,25 @@ def test_sequence_and_mapping_file_parameters(tmp_path: Path) -> None:
         assert rec_dict.inputs["run1"].check == "sha256"
         assert rec_dict.params == {"nbins": 10}
 
+
+def test_sequence_inputs_natural_order_in_manifest_json(tmp_path: Path) -> None:
+    import json
+
+    files = []
+    for i in range(12):
+        p = tmp_path / f"f_{i}.dat"
+        p.write_text(f"{i}", encoding="utf-8")
+        files.append(p)
+
+    @track(inputs="data_files")
+    def count_files(data_files: list[Path]) -> int:
+        return len(data_files)
+
+    manifest_path = tmp_path / "manifest.json"
+    with Tracker(manifest_path, name="demo", workspace=tmp_path):
+        assert count_files(files) == 12
+
+    raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    keys = list(raw["steps"]["count_files"]["inputs"].keys())
+    assert keys == [f"data_files[{i}]" for i in range(12)]
+

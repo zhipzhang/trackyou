@@ -40,7 +40,7 @@ from trackyou.runner import format_shell_command, run_isolated_step
 from trackyou.sanitize import FloatTolerance, diff_params, sanitize_params, sanitize_value
 from trackyou.tracker import Step, Tracker, current_tracker
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 __all__ = [
     "MANIFEST_SCHEMA_VERSION",

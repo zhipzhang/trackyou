@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,6 +25,21 @@ from trackyou.paths import (
 from trackyou.sanitize import sanitize_value
 
 MANIFEST_SCHEMA_VERSION = 1
+
+_NATURAL_SPLIT_RE = re.compile(r"(\d+)")
+
+
+def _natural_sort_key(text: str) -> tuple[tuple[int, int, str], ...]:
+    """Deterministic natural sort key so ``files[2]`` precedes ``files[10]``."""
+    parts: list[tuple[int, int, str]] = []
+    for chunk in _NATURAL_SPLIT_RE.split(text):
+        if not chunk:
+            continue
+        if chunk.isdigit():
+            parts.append((1, int(chunk), chunk))
+        else:
+            parts.append((0, 0, chunk))
+    return tuple(parts)
 
 StepKind = Literal["command", "function", "custom"]
 StepStatus = Literal["running", "completed", "reused", "failed", "dry_run"]
@@ -188,12 +204,16 @@ class StepRecord:
         if self.inputs:
             payload["inputs"] = {
                 k: ident.to_dict(base_dir, workspace=workspace)
-                for k, ident in sorted(self.inputs.items())
+                for k, ident in sorted(
+                    self.inputs.items(), key=lambda item: _natural_sort_key(item[0])
+                )
             }
         if self.outputs:
             payload["outputs"] = {
                 k: ident.to_dict(base_dir, workspace=workspace)
-                for k, ident in sorted(self.outputs.items())
+                for k, ident in sorted(
+                    self.outputs.items(), key=lambda item: _natural_sort_key(item[0])
+                )
             }
         if self.result is not None:
             payload["result"] = sanitize_value(self.result, base_dir, workspace=workspace)
