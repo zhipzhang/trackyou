@@ -6,6 +6,7 @@ import os
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import Executor
 from contextlib import ExitStack
 from contextvars import ContextVar, Token
 from pathlib import Path
@@ -47,6 +48,7 @@ from trackyou.models import (
     StepKind,
     StepRecord,
 )
+from trackyou.parallel import ExecutorKind, OnCompleteFn, ParallelPool
 from trackyou.paths import (
     normalize_lexical_path,
     resolve_workspace_path,
@@ -1140,6 +1142,52 @@ class Tracker:
             error=error,
         )
         return rec
+
+    def _cancel_pending_step(self, step_id: str) -> None:
+        """Release an unstarted ``check_step()`` reservation and its claimed output paths."""
+        if step_id in self._started_pending:
+            return
+        pending = self._pending_specs.pop(step_id, None)
+        self._pending_reasons.pop(step_id, None)
+        if pending is not None and pending.outputs is not None:
+            for out_spec in pending.outputs.values():
+                if self._claimed_outputs.get(out_spec.path) == step_id:
+                    self._claimed_outputs.pop(out_spec.path, None)
+
+    def parallel(
+        self,
+        max_workers: int | None = None,
+        *,
+        kind: ExecutorKind = "process",
+        executor: Executor | None = None,
+        on_complete: OnCompleteFn | None = None,
+        raise_on_error: bool = False,
+        mp_context: Any | None = None,
+    ) -> ParallelPool:
+        """Open a coordinator-managed :class:`~trackyou.ParallelPool` for fan-out steps.
+
+        Example::
+
+            with tracker.parallel(max_workers=4) as pool:
+                for chunk in chunks:
+                    pool.submit(
+                        f"chunk:{chunk.id}",
+                        build_chunk,
+                        call_args=(chunk.id, chunk.path),
+                        params={"id": chunk.id},
+                        outputs={"cube": chunk.path},
+                    )
+        """
+        self._ensure_open()
+        return ParallelPool(
+            self,
+            max_workers=max_workers,
+            kind=kind,
+            executor=executor,
+            on_complete=on_complete,
+            raise_on_error=raise_on_error,
+            mp_context=mp_context,
+        )
 
     def step(
         self,

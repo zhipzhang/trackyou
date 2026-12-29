@@ -55,6 +55,10 @@ File Fingerprinting & Specifications
 Parallel Workers & Subprocess Helpers
 -------------------------------------
 
+.. autoclass:: trackyou.ParallelPool
+   :members:
+   :undoc-members:
+
 .. autofunction:: trackyou.run_isolated_step
 
 .. autofunction:: trackyou.format_shell_command

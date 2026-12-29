@@ -9,7 +9,7 @@
 - **Pluggable file verification**: `hybrid` (default), `sha256`, `size_mtime`, and `nonempty` — with per-file `FileSpec` overrides
 - **Four clear Python entry points**: `with tracker.step(...)`, `tracker.run_command(...)`, `tracker.run(...)`, and `@track(...)` / `@tracker.task(...)` decorators with automatic parameter capture
 - **Explicit dependency propagation**: intra-manifest `depends_on` (with `dry_run` cascading and JSON `result` change propagation) and cross-manifest `Manifest.load(..., require_ready=True)`
-- **Parallel fan-out ready**: `check_step` + `run_isolated_step` + `record_step` for `ProcessPoolExecutor`
+- **Parallel fan-out ready**: `with tracker.parallel(max_workers=4) as pool:` (backed by `check_step` + `run_isolated_step` + `record_step`)
 
 ## Quick Example
 

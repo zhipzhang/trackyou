@@ -30,6 +30,7 @@ from trackyou.models import (
     StepRecord,
     StepStatus,
 )
+from trackyou.parallel import ParallelPool
 from trackyou.paths import (
     is_nonempty_file,
     normalize_lexical_path,
@@ -61,6 +62,7 @@ __all__ = [
     "ManifestNotReadyError",
     "ManifestStatus",
     "OutputValidationError",
+    "ParallelPool",
     "ReuseDecision",
     "SchemaVersionError",
     "Step",

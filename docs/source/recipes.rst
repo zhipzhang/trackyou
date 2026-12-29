@@ -73,16 +73,16 @@ Trackyou handles provenance and reuse while your runner handles execution.
            prune_unseen_steps=True,
        )
 
-Recipe 2: Parallel Chunk Fan-Out with ``ProcessPoolExecutor``
--------------------------------------------------------------
+Recipe 2: Parallel Chunk Fan-Out with ``tracker.parallel()``
+------------------------------------------------------------
 
 For workflows that build many independent chunks in parallel (such as
-semi-annual Fermi-LAT livetime cubes) and merge them into one manifest:
+semi-annual Fermi-LAT livetime cubes) and merge them into one manifest, use
+:meth:`~trackyou.Tracker.parallel`:
 
 .. code-block:: python
 
-   from concurrent.futures import ProcessPoolExecutor, as_completed
-   from trackyou import FileSpec, StepRecord, StepSpec, Tracker, run_isolated_step
+   from trackyou import FileSpec, StepRecord, StepSpec, Tracker
 
 
    def build_chunk(tstart: float, tend: float, out_path) -> dict[str, float]:
@@ -106,52 +106,41 @@ semi-annual Fermi-LAT livetime cubes) and merge them into one manifest:
        float_tol={"tstart_met": 1e-6, "tend_met": 1e-6},
        lock=True,
    ) as tracker:
-       pending = []
-       for chunk in planned_chunks:
-           params = {
-               "tstart_met": chunk.tstart_met,
-               "tend_met": chunk.tend_met,
-               "is_full_window": chunk.is_full_window,
-               "zmax_deg": 90.0,
-           }
-           decision = tracker.check_step(
-               f"chunk:{chunk.chunk_id}",
-               fn=build_chunk,
-               params=params,
-               inputs={"spacecraft": FileSpec(sc_path, check="size_mtime")},
-               outputs={"ltcube": chunk.path},
-               version="1",
-               match_override=forward_extend_override,
-           )
-           if decision.reusable:
-               tracker.reuse_step(decision)
-           else:
-               # Persist a crash-safe 'running' checkpoint and safely clean owned
-               # stale outputs in the coordinator BEFORE submitting the worker.
-               tracker.start_step(f"chunk:{chunk.chunk_id}", clean_before_rerun=True)
-               pending.append((chunk, params, decision.reason))
-
-       with ProcessPoolExecutor(max_workers=4) as pool:
-           futures = {
+       with tracker.parallel(max_workers=4) as pool:
+           for chunk in planned_chunks:
                pool.submit(
-                   run_isolated_step,
                    f"chunk:{chunk.chunk_id}",
                    build_chunk,
                    call_args=(chunk.tstart_met, chunk.tend_met, chunk.path),
-                   params=params,
+                   params={
+                       "tstart_met": chunk.tstart_met,
+                       "tend_met": chunk.tend_met,
+                       "is_full_window": chunk.is_full_window,
+                       "zmax_deg": 90.0,
+                   },
                    inputs={"spacecraft": FileSpec(sc_path, check="size_mtime")},
                    outputs={"ltcube": chunk.path},
-                   base_dir=tracker.base_dir,
-                   workspace=tracker.workspace,
                    version="1",
-                   reason=reason,
-               ): chunk.chunk_id
-               for chunk, params, reason in pending
-           }
-           for fut in as_completed(futures):
-               tracker.record_step(fut.result())
+                   clean_before_rerun=True,
+                   match_override=forward_extend_override,
+               )
 
+       # All records/results are available in submission order via pool.records / pool.results
        tracker.finish(products={"full_ltcube": merged_ltcube_path})
+
+:class:`~trackyou.ParallelPool` checks reuse and output conflicts in the
+coordinator during ``pool.submit(...)``, skips spawning a worker pool completely
+when every chunk is reusable, and atomically checkpoints each finished chunk as
+soon as it completes. Pass ``kind="thread"`` for subprocess-bound workers,
+``executor=...`` to reuse a custom ``Executor``, or ``on_complete=...`` for
+progress reporting.
+
+For external job schedulers (such as Slurm or Dask) that cannot use a Python
+``Executor``, the underlying coordinator primitives remain directly available:
+:meth:`~trackyou.Tracker.check_step`, :meth:`~trackyou.Tracker.reuse_step`,
+:meth:`~trackyou.Tracker.start_step`, :func:`~trackyou.run_isolated_step`,
+:meth:`~trackyou.Tracker.record_step`, and
+:meth:`~trackyou.Tracker.record_step_failure`.
 
 Recipe 3: Pure-Python Scientific Fitting (Files + JSON Result)
 --------------------------------------------------------------
