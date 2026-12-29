@@ -3,7 +3,7 @@
 ## `Tracker`
 
 ```python
-from trackyou import FileSpec, Manifest, Tracker, run_isolated_step
+from trackyou import FileSpec, Manifest, ParallelPool, Tracker, run_isolated_step
 
 with Tracker(
     manifest_path,          # Path | str to manifest.json
@@ -134,10 +134,52 @@ def compute_metric(alpha: float, beta: float = 1.0) -> dict[str, float]:
 # Use `@tracker.task(...)` to bind directly to a specific Tracker instance.
 ```
 
-## Entry Point 5: Parallel Fan-Out (`ProcessPoolExecutor`)
+## Entry Point 5: Parallel Fan-Out (`tracker.parallel()`)
+
+Recommended for Python process/thread pools (`ProcessPoolExecutor`,
+`ThreadPoolExecutor`, or custom `Executor`):
 
 ```python
-from concurrent.futures import ProcessPoolExecutor, as_completed
+with tracker.parallel(
+    max_workers=n_jobs,       # None -> stdlib default
+    kind="process",           # "process" (default) | "thread"
+    executor=None,            # Optional pre-created Executor (caller owns shutdown)
+    on_complete=None,         # Optional callback: (StepRecord) -> None (e.g. tqdm)
+    raise_on_error=False,     # True -> record all outcomes first, then raise TrackyouError
+    mp_context=None,          # Optional multiprocessing context (when kind="process")
+) as pool:
+    for chunk in planned_chunks:
+        dec = pool.submit(
+            f"chunk:{chunk.id}",
+            build_chunk,
+            call_args=(chunk.tstart, chunk.tend, chunk.path),
+            params=chunk_params,
+            inputs={"sc": FileSpec(sc_path, check="size_mtime")},
+            outputs={"ltcube": chunk.path},
+            depends_on=None,
+            version="1",
+            clean_before_rerun=True,
+            match_override=forward_extend_override,
+        )
+
+# Available in submission order after exiting the `with` block (or calling `pool.wait()`):
+records = pool.records        # dict[str, StepRecord]
+results = pool.results        # dict[str, Any]
+failed = pool.failed          # dict[str, StepRecord]
+```
+
+Key behaviors of `ParallelPool`:
+- Evaluates `check_step` (reuse + duplicate/output conflict checks) during `pool.submit(...)`.
+- Automatically forwards `tracker.file_check`, `tracker.code_check`, `tracker.base_dir`, and `tracker.workspace` to `run_isolated_step`.
+- Skips creating an executor completely when all steps are reusable or in `dry_run=True`.
+- Calls `start_step` before submitting workers, atomically checkpoints each step via `record_step` as futures finish, and records hard worker crashes via `record_step_failure`.
+- If an exception interrupts the `with` block before `wait()`, unstarted reservations are released without launching workers.
+
+### Low-Level Parallel Primitives (for External Schedulers like Slurm / Dask)
+
+When workers cannot run inside a Python `Executor`:
+
+```python
 from trackyou import run_isolated_step
 
 pending = []
@@ -157,25 +199,8 @@ for chunk in planned_chunks:
         tracker.start_step(f"chunk:{chunk.id}", clean_before_rerun=True)
         pending.append((chunk, chunk_params, dec.reason))
 
-with ProcessPoolExecutor(max_workers=n_jobs) as pool:
-    futs = {
-        pool.submit(
-            run_isolated_step,
-            f"chunk:{chunk.id}",
-            build_chunk,
-            call_args=(chunk.tstart, chunk.tend, chunk.path),
-            params=cparams,
-            inputs={"sc": FileSpec(sc_path, check="size_mtime")},
-            outputs={"ltcube": chunk.path},
-            base_dir=tracker.base_dir,
-            workspace=tracker.workspace,
-            version="1",
-            reason=reason,
-        ): f"chunk:{chunk.id}"
-        for chunk, cparams, reason in pending
-    }
-    for fut in as_completed(futs):
-        tracker.record_step(fut.result())
+# Run `run_isolated_step(...)` in external workers, then merge each returned StepRecord
+# via `tracker.record_step(rec)` (or `tracker.record_step_failure(step_id, err)` on crash).
 ```
 
 ## Downstream Loading & Verification (`Manifest`)
