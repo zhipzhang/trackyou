@@ -74,7 +74,7 @@
     "obs_id": "0801230101",
     "xmm_tools_version": "0.4.0"
   },
-  "active_steps": ["espfilt:mos1", "flag_filter:mos1"],
+  "last_run_steps": ["espfilt:mos1", "flag_filter:mos1"],
   "steps": {
     "espfilt:mos1": { "...": "StepRecord" },
     "flag_filter:mos1": { "...": "StepRecord" }

@@ -29,6 +29,7 @@ from trackyou.models import (
     StepKind,
     StepRecord,
     StepStatus,
+    find_stale_steps,
 )
 from trackyou.parallel import ParallelPool
 from trackyou.paths import (
@@ -81,6 +82,7 @@ __all__ = [
     "current_tracker",
     "diff_params",
     "exclusive_lock",
+    "find_stale_steps",
     "format_shell_command",
     "is_nonempty_file",
     "normalize_lexical_path",

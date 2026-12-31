@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import shutil
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -13,6 +14,7 @@ from trackyou import (
     DependencyError,
     FileSpec,
     Manifest,
+    ManifestCorruptError,
     ManifestNotReadyError,
     StepRecord,
     StepSpec,
@@ -400,3 +402,214 @@ def test_cross_manifest_dependency_and_workspace_relocation(tmp_path: Path) -> N
         t.fail("upstream exploded")
     with pytest.raises(ManifestNotReadyError):
         Manifest.load(failed_path, require_ready=True)
+
+
+def test_multi_script_stale_steps_last_run_steps_and_skip_guard(tmp_path: Path) -> None:
+    manifest_path = tmp_path / "stage" / "manifest.json"
+    f1 = tmp_path / "stage" / "step1.dat"
+    f2 = tmp_path / "stage" / "step2.dat"
+    fig = tmp_path / "figures" / "fig.png"
+
+    def run_s1(val: int, out: Path) -> dict[str, int]:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(f"s1={val}\n", encoding="utf-8")
+        return {"val": val}
+
+    def run_s2(inp: Path, out: Path) -> dict[str, str]:
+        out.write_text(f"s2({inp.read_text(encoding='utf-8').strip()})\n", encoding="utf-8")
+        return {"summary": out.read_text(encoding="utf-8").strip()}
+
+    def run_s3(inp: Path, out: Path) -> dict[str, str]:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(f"plot({inp.read_text(encoding='utf-8').strip()})\n", encoding="utf-8")
+        return {"fig": str(out)}
+
+    # Script 1 -> Script 2 -> Script 3 sharing the same manifest.json
+    with Tracker(
+        manifest_path,
+        name="multi_script",
+        workspace=tmp_path,
+        metadata={"dataset": "PSF0123", "stage": "01"},
+        lock=True,
+    ) as t:
+        t.run("step1", run_s1, call_args=(1, f1), params={"val": 1}, outputs={"f1": f1})
+
+    with Tracker(manifest_path, name="multi_script", workspace=tmp_path, lock=True) as t:
+        # Omitting metadata in Script 2 preserves Script 1's metadata!
+        assert t.metadata == {"dataset": "PSF0123", "stage": "01"}
+        t.run(
+            "step2",
+            run_s2,
+            call_args=(f1, f2),
+            inputs={"f1": f1},
+            outputs={"f2": f2},
+            depends_on=["step1"],
+        )
+
+    with Tracker(manifest_path, name="multi_script", workspace=tmp_path) as t:
+        assert t.metadata == {"dataset": "PSF0123", "stage": "01"}
+        t.run(
+            "step3",
+            run_s3,
+            call_args=(f2, fig),
+            inputs={"f2": f2},
+            outputs={"fig": fig},
+            depends_on=["step2"],
+        )
+
+    raw_clean = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert raw_clean["last_run_steps"] == ["step3"]
+    assert "active_steps" not in raw_clean
+    assert "stale_steps" not in raw_clean
+    assert raw_clean["metadata"] == {"dataset": "PSF0123", "stage": "01"}
+    # Loading without workspace must not falsely report staleness even with ../figures/fig.png
+    loaded_no_ws = Manifest.load(manifest_path, require_ready=True)
+    assert loaded_no_ws.is_ready
+    assert loaded_no_ws.verify_outputs() == []
+
+    # Re-run ONLY Script 1 with a new parameter -> step2 and step3 become stale!
+    with Tracker(manifest_path, name="multi_script", workspace=tmp_path) as t:
+        rec1 = t.run("step1", run_s1, call_args=(2, f1), params={"val": 2}, outputs={"f1": f1})
+        assert rec1.status == "completed"
+        m1 = t.finish()
+        assert m1.status == "completed"
+        assert m1.last_run_steps == ["step1"]
+        assert m1.stale_steps == ["step2", "step3"]
+        assert not m1.is_ready
+
+    # Manifest.load(require_ready=True) and verify_outputs() catch stale downstream steps!
+    with pytest.raises(ManifestNotReadyError, match="stale downstream steps"):
+        Manifest.load(manifest_path, workspace=tmp_path, require_ready=True)
+    stale_manifest = Manifest.load(manifest_path, workspace=tmp_path)
+    assert stale_manifest.stale_steps == ["step2", "step3"]
+    issues = stale_manifest.verify_outputs()
+    assert any("step 'step2': stale" in msg for msg in issues)
+    assert any("step 'step3': stale" in msg for msg in issues)
+    stale_reasons = stale_manifest.find_stale_steps()
+    assert "step1" in stale_reasons["step2"]
+    assert "step2" in stale_reasons["step3"]
+
+    # Skipping Script 2 and running Script 3 directly must be blocked by DependencyError!
+    with pytest.raises(DependencyError, match="which is stale"):
+        with Tracker(manifest_path, name="multi_script", workspace=tmp_path) as t:
+            t.run(
+                "step3",
+                run_s3,
+                call_args=(f2, fig),
+                inputs={"f2": f2},
+                outputs={"fig": fig},
+                depends_on=["step2"],
+            )
+
+    # Re-running Script 2 updates step2 -> only step3 remains stale.
+    with Tracker(manifest_path, name="multi_script", workspace=tmp_path) as t:
+        rec2 = t.run(
+            "step2",
+            run_s2,
+            call_args=(f1, f2),
+            inputs={"f1": f1},
+            outputs={"f2": f2},
+            depends_on=["step1"],
+        )
+        assert rec2.status == "completed"
+        assert "upstream step 'step1' changed" in (rec2.reason or "")
+        m2 = t.finish()
+        assert m2.last_run_steps == ["step2"]
+        assert m2.stale_steps == ["step3"]
+        assert not m2.is_ready
+
+    # Re-running Script 3 synchronizes the entire manifest!
+    with Tracker(manifest_path, name="multi_script", workspace=tmp_path) as t:
+        rec3 = t.run(
+            "step3",
+            run_s3,
+            call_args=(f2, fig),
+            inputs={"f2": f2},
+            outputs={"fig": fig},
+            depends_on=["step2"],
+        )
+        assert rec3.status == "completed"
+        assert "upstream step 'step2' changed" in (rec3.reason or "")
+        m3 = t.finish()
+        assert m3.last_run_steps == ["step3"]
+        assert m3.stale_steps == []
+        assert m3.is_ready
+
+    synced = Manifest.load(manifest_path, workspace=tmp_path, require_ready=True)
+    assert synced.verify_outputs() == []
+    assert "stale_steps" not in json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    # Reverting step1 back to a matching digest clears stale_steps without needing to rerun step2/3.
+    with Tracker(manifest_path, name="multi_script", workspace=tmp_path) as t:
+        t.run("step1", run_s1, call_args=(99, f1), params={"val": 99}, outputs={"f1": f1})
+    assert Manifest.load(manifest_path, workspace=tmp_path).stale_steps == ["step2", "step3"]
+    with Tracker(manifest_path, name="multi_script", workspace=tmp_path) as t:
+        t.run("step1", run_s1, call_args=(2, f1), params={"val": 2}, outputs={"f1": f1})
+    reverted = Manifest.load(manifest_path, workspace=tmp_path, require_ready=True)
+    assert reverted.stale_steps == []
+
+
+def test_legacy_active_steps_compat_metadata_clear_and_cycle_guard(tmp_path: Path) -> None:
+    manifest_path = tmp_path / "manifest.json"
+    out = tmp_path / "a.dat"
+    out.write_text("ok", encoding="utf-8")
+
+    # Legacy manifest with 'active_steps' (no 'last_run_steps') loads cleanly.
+    with Tracker(manifest_path, name="legacy", metadata={"a": 1}) as t:
+        with t.step("s1", outputs={"o": out}):
+            out.write_text("ok", encoding="utf-8")
+    raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    raw["active_steps"] = raw.pop("last_run_steps")
+    manifest_path.write_text(json.dumps(raw), encoding="utf-8")
+
+    loaded = Manifest.load(manifest_path, require_ready=True)
+    assert loaded.last_run_steps == ["s1"]
+    assert loaded.verify_outputs(active_only=True) == []
+    assert loaded.verify_outputs(last_run_only=True) == []
+
+    # Explicit metadata={} clears previous metadata; explicit dict replaces it.
+    with Tracker(manifest_path, name="legacy", metadata={"b": 2}) as t:
+        assert t.metadata == {"b": 2}
+    assert Manifest.load(manifest_path).metadata == {"b": 2}
+
+    with Tracker(manifest_path, name="legacy", metadata={}) as t:
+        assert t.metadata == {}
+    assert Manifest.load(manifest_path).metadata == {}
+
+    # Cyclic dependency in hand-edited manifest is handled safely without recursion error.
+    cyclic_raw = {
+        "schema_version": 1,
+        "name": "cyc",
+        "status": "completed",
+        "steps": {
+            "a": {
+                "step_id": "a",
+                "kind": "custom",
+                "status": "completed",
+                "depends_on": ["b"],
+                "dep_digests": {"b": "dummy"},
+                "result": {"v": 1},
+            },
+            "b": {
+                "step_id": "b",
+                "kind": "custom",
+                "status": "completed",
+                "depends_on": ["a"],
+                "dep_digests": {"a": "dummy"},
+                "result": {"v": 2},
+            },
+        },
+    }
+    cyc_path = tmp_path / "cyc.json"
+    cyc_path.write_text(json.dumps(cyclic_raw), encoding="utf-8")
+    cyc = Manifest.load(cyc_path)
+    stale_cyc = cyc.find_stale_steps()
+    assert set(stale_cyc.keys()) == {"a", "b"}
+
+    # Non-list stale_steps raises ManifestCorruptError.
+    bad_raw = dict(raw)
+    bad_raw["stale_steps"] = "not-a-list"
+    bad_path = tmp_path / "bad_stale.json"
+    bad_path.write_text(json.dumps(bad_raw), encoding="utf-8")
+    with pytest.raises(ManifestCorruptError, match="stale_steps"):
+        Manifest.load(bad_path)

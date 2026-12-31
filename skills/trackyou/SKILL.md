@@ -63,7 +63,11 @@ Do **not** force a rigid directory layout onto the target project:
   `products` paths into their own `inputs`.
 - **Incremental multi-script appends**: `prune_unseen_steps=False` by default,
   so separate scripts can append new steps (including `depends_on` referencing
-  earlier steps) into the same `manifest.json`.
+  earlier steps) into the same `manifest.json` while preserving existing
+  `metadata` (when omitted). Top-level `last_run_steps` records the steps
+  touched in the latest invocation, while `stale_steps` automatically flags any
+  retained downstream steps whose upstream `depends_on` chain changed (and
+  blocks skipping stale intermediates or `Manifest.load(..., require_ready=True)`).
 
 ## Step 3: Pick the Right Entry Point per Step
 

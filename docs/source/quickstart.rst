@@ -120,7 +120,7 @@ latest state:
        "instrument": "LAT",
        "target": "J1234"
      },
-     "active_steps": ["filter_raw", "compute_stats"],
+     "last_run_steps": ["filter_raw", "compute_stats"],
      "steps": {
        "filter_raw": {
          "step_id": "filter_raw",
@@ -204,8 +204,10 @@ do **not** have to squeeze all of your pipeline code into a single indented
    Because ``prune_unseen_steps=False`` by default, Script 1 can open
    ``manifest.json`` and run ``step_a``, and later Script 2 can open the **same**
    ``manifest.json`` and run ``step_b`` (even with ``depends_on=["step_a"]``).
-   Trackyou automatically preserves ``step_a`` and merges ``step_b`` into the
-   same manifest.
+   Trackyou automatically preserves ``step_a`` and existing ``metadata`` (when
+   omitted), merges ``step_b`` into the same manifest, records
+   ``last_run_steps``, and tracks any unsynchronized downstream steps in
+   ``stale_steps`` whenever an upstream step changes.
 
 4. **One ``manifest.json`` per stage or target**:
    For larger pipelines (e.g. ``flare/manifest.json`` → ``cheese/manifest.json``

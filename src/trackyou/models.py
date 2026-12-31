@@ -41,6 +41,78 @@ def _natural_sort_key(text: str) -> tuple[tuple[int, int, str], ...]:
             parts.append((0, 0, chunk))
     return tuple(parts)
 
+
+def find_stale_steps(
+    steps: Mapping[str, StepRecord],
+    base_dir: Path | str,
+    *,
+    workspace: Path | str | None = None,
+) -> dict[str, str]:
+    """Return ``{step_id: reason}`` for ready steps whose upstream ``depends_on`` chain is stale.
+
+    Preserves the insertion order of ``steps``. Only steps whose own status is
+    in ``READY_STATUSES`` are included (steps that are already ``failed``,
+    ``running``, or ``dry_run`` are already non-ready by status).
+    """
+    digest_cache: dict[str, str] = {}
+    state: dict[str, str | None] = {}
+
+    def _digest(sid: str) -> str:
+        if sid not in digest_cache:
+            digest_cache[sid] = steps[sid].content_digest(base_dir, workspace=workspace)
+        return digest_cache[sid]
+
+    def _stale_reason(sid: str, visiting: set[str]) -> str | None:
+        if sid in state:
+            return state[sid]
+        rec = steps.get(sid)
+        if rec is None or not rec.is_ready or not rec.depends_on:
+            state[sid] = None
+            return None
+        if sid in visiting:
+            return f"cyclic dependency involving {sid!r}"
+
+        visiting.add(sid)
+        try:
+            for dep_id in rec.depends_on:
+                dep_rec = steps.get(dep_id)
+                if dep_rec is None:
+                    reason = f"upstream step {dep_id!r} is missing"
+                    state[sid] = reason
+                    return reason
+                if dep_rec.status == "dry_run":
+                    reason = f"upstream step {dep_id!r} would rerun"
+                    state[sid] = reason
+                    return reason
+                if not dep_rec.is_ready:
+                    reason = f"upstream step {dep_id!r} has status {dep_rec.status!r}"
+                    state[sid] = reason
+                    return reason
+                recorded_digest = rec.dep_digests.get(dep_id)
+                if recorded_digest != _digest(dep_id):
+                    reason = f"upstream step {dep_id!r} changed"
+                    state[sid] = reason
+                    return reason
+                if _stale_reason(dep_id, visiting) is not None:
+                    reason = f"upstream step {dep_id!r} is stale"
+                    state[sid] = reason
+                    return reason
+        finally:
+            visiting.remove(sid)
+
+        state[sid] = None
+        return None
+
+    stale: dict[str, str] = {}
+    for sid, rec in steps.items():
+        if not rec.is_ready:
+            continue
+        reason = _stale_reason(sid, set())
+        if reason is not None:
+            stale[sid] = reason
+    return stale
+
+
 StepKind = Literal["command", "function", "custom"]
 StepStatus = Literal["running", "completed", "reused", "failed", "dry_run"]
 ManifestStatus = Literal["running", "completed", "reused", "failed", "dry_run"]
@@ -287,7 +359,8 @@ class Manifest:
     schema_version: int = MANIFEST_SCHEMA_VERSION
     updated_at: str = field(default_factory=utc_now_iso)
     metadata: dict[str, Any] = field(default_factory=dict)
-    active_steps: list[str] = field(default_factory=list)
+    last_run_steps: list[str] = field(default_factory=list)
+    stale_steps: list[str] = field(default_factory=list)
     steps: dict[str, StepRecord] = field(default_factory=dict)
     products: dict[str, Any] = field(default_factory=dict)
     summary: dict[str, Any] = field(default_factory=dict)
@@ -301,9 +374,11 @@ class Manifest:
 
     @property
     def is_ready(self) -> bool:
-        """Return ``True`` when the manifest and all of its steps finished successfully."""
-        return self.status in READY_STATUSES and all(
-            rec.is_ready for rec in self.steps.values()
+        """Return ``True`` when the manifest and all of its steps are ready and synchronized."""
+        return (
+            self.status in READY_STATUSES
+            and not self.stale_steps
+            and all(rec.is_ready for rec in self.steps.values())
         )
 
     @property
@@ -317,26 +392,41 @@ class Manifest:
         """Resolve a portable relative path stored in ``products`` or ``metadata``."""
         return resolve_workspace_path(self.base_dir, raw_path)
 
-    def verify_outputs(self, *, active_only: bool = False) -> list[str]:
-        """Verify all recorded step output files on disk and return a list of issues.
+    def find_stale_steps(self) -> dict[str, str]:
+        """Compute ``{step_id: reason}`` for ready steps whose upstream dependencies are stale."""
+        return find_stale_steps(self.steps, self.base_dir, workspace=self.workspace)
 
-        An empty list means every checked output file still matches its recorded
-        fingerprint on disk.
+    def verify_outputs(
+        self,
+        *,
+        last_run_only: bool = False,
+        active_only: bool | None = None,
+    ) -> list[str]:
+        """Verify recorded step statuses, staleness, and output files on disk.
+
+        An empty list means every checked step is ready, synchronized with its
+        upstream dependencies, and matches its recorded output fingerprints on disk.
         """
+        only_last_run = active_only if active_only is not None else last_run_only
         issues: list[str] = []
+        stale_set = set(self.stale_steps)
         target_ids = (
-            list(self.active_steps)
-            if active_only and self.active_steps
+            list(self.last_run_steps)
+            if only_last_run and self.last_run_steps
             else list(self.steps.keys())
         )
         for sid in target_ids:
             rec = self.steps.get(sid)
             if rec is None:
-                issues.append(f"step {sid!r}: listed in active_steps but missing from steps")
+                issues.append(f"step {sid!r}: listed in last_run_steps but missing from steps")
                 continue
             if not rec.is_ready:
                 issues.append(f"step {sid!r}: status is {rec.status!r} (not completed/reused)")
                 continue
+            if sid in stale_set:
+                issues.append(
+                    f"step {sid!r}: stale (upstream dependency changed; rerun to synchronize)"
+                )
             for out_key, ident in sorted(rec.outputs.items()):
                 ok, reason = ident.matches_disk()
                 if not ok:
@@ -364,8 +454,10 @@ class Manifest:
             payload["metadata"] = sanitize_value(
                 self.metadata, norm_base, workspace=norm_root
             )
-        if self.active_steps:
-            payload["active_steps"] = list(self.active_steps)
+        if self.last_run_steps:
+            payload["last_run_steps"] = list(self.last_run_steps)
+        if self.stale_steps:
+            payload["stale_steps"] = list(self.stale_steps)
         payload["steps"] = {
             sid: rec.to_dict(norm_base, workspace=norm_root)
             for sid, rec in self.steps.items()
@@ -425,7 +517,12 @@ class Manifest:
             raw_meta = raw.get("metadata", {})
             raw_products = raw.get("products", {})
             raw_summary = raw.get("summary", {})
-            raw_active = raw.get("active_steps", [])
+            if "last_run_steps" in raw:
+                raw_last_run = raw["last_run_steps"]
+            else:
+                # Backward compatibility for manifests with legacy 'active_steps'.
+                raw_last_run = raw.get("active_steps", [])
+            raw_stale = raw.get("stale_steps", [])
             if (
                 not isinstance(raw_meta, Mapping)
                 or not isinstance(raw_products, Mapping)
@@ -434,15 +531,20 @@ class Manifest:
                 raise ManifestCorruptError(
                     "Manifest metadata, products, and summary must be JSON objects."
                 )
-            if not isinstance(raw_active, list):
-                raise ManifestCorruptError("Manifest active_steps must be a JSON array.")
+            if not isinstance(raw_last_run, list):
+                raise ManifestCorruptError(
+                    "Manifest last_run_steps/active_steps must be a JSON array."
+                )
+            if not isinstance(raw_stale, list):
+                raise ManifestCorruptError("Manifest stale_steps must be a JSON array.")
             return cls(
                 name=str(raw["name"]),
                 status=raw_status,
                 schema_version=raw_version,
                 updated_at=str(raw.get("updated_at", "")),
                 metadata=dict(raw_meta),
-                active_steps=[str(s) for s in raw_active],
+                last_run_steps=[str(s) for s in raw_last_run],
+                stale_steps=[str(s) for s in raw_stale],
                 steps=steps,
                 products=dict(raw_products),
                 summary=dict(raw_summary),
@@ -475,6 +577,11 @@ class Manifest:
             mpath.parent, raw, manifest_path=mpath, workspace=workspace
         )
         if require_ready and not manifest.is_ready:
+            if manifest.stale_steps:
+                raise ManifestNotReadyError(
+                    f"Manifest {manifest.name!r} at {mpath} is not ready: "
+                    f"stale downstream steps {manifest.stale_steps!r} must be rerun to synchronize."
+                )
             raise ManifestNotReadyError(
                 f"Manifest {manifest.name!r} at {mpath} is not ready "
                 f"(status={manifest.status!r}; expected 'completed' or 'reused')."

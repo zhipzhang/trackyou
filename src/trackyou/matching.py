@@ -11,7 +11,13 @@ from typing import Any
 from trackyou.codehash import CodeCheck, validate_code_check
 from trackyou.errors import DependencyError
 from trackyou.fingerprint import FileCheck, FileSpec, validate_file_check
-from trackyou.models import READY_STATUSES, ReuseDecision, StepKind, StepRecord
+from trackyou.models import (
+    READY_STATUSES,
+    ReuseDecision,
+    StepKind,
+    StepRecord,
+    find_stale_steps,
+)
 from trackyou.paths import resolve_workspace_path
 from trackyou.sanitize import FloatTolerance, diff_params
 
@@ -131,12 +137,14 @@ def resolve_dependencies(
     dep_digests: dict[str, str] = {}
     cascade_reasons: list[str] = []
 
+    effective_steps: dict[str, StepRecord] = dict(previous_steps)
+    effective_steps.update(current_steps)
+    stale_steps: dict[str, str] | None = None
+
     for dep_id in dep_ids:
         if dep_id == step_id:
             raise DependencyError(f"Step {step_id!r} cannot depend on itself.")
-        rec = current_steps.get(dep_id)
-        if rec is None:
-            rec = previous_steps.get(dep_id)
+        rec = effective_steps.get(dep_id)
         if rec is None:
             raise DependencyError(
                 f"Step {step_id!r} depends on {dep_id!r}, which has not been recorded."
@@ -149,6 +157,16 @@ def resolve_dependencies(
                 f"Step {step_id!r} depends on {dep_id!r}, whose status is {rec.status!r} "
                 "(expected 'completed' or 'reused')."
             )
+        if rec.depends_on:
+            if stale_steps is None:
+                stale_steps = find_stale_steps(
+                    effective_steps, base_dir, workspace=workspace
+                )
+            if dep_id in stale_steps:
+                raise DependencyError(
+                    f"Step {step_id!r} depends on {dep_id!r}, which is stale "
+                    f"({stale_steps[dep_id]}); rerun {dep_id!r} first."
+                )
         dep_digests[dep_id] = rec.content_digest(base_dir, workspace=workspace)
 
     cascade_msg = "; ".join(cascade_reasons) if cascade_reasons else None

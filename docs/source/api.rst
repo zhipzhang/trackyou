@@ -52,6 +52,8 @@ File Fingerprinting & Specifications
 
 .. autofunction:: trackyou.compute_sha256
 
+.. autofunction:: trackyou.find_stale_steps
+
 Parallel Workers & Subprocess Helpers
 -------------------------------------
 

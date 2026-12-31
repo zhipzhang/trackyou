@@ -9,7 +9,7 @@ with Tracker(
     manifest_path,          # Path | str to manifest.json
     name="stage_name",      # Logical stage/target name (checked against existing manifest)
     workspace=workdir,      # Optional root for portable sibling relative POSIX paths
-    metadata={"target": "J1234"},  # Descriptive cover info only (NOT part of cache key)
+    metadata={"target": "J1234"},  # Descriptive cover info only (omitting preserves previous metadata)
     file_check="hybrid",    # "hybrid" | "sha256" | "size_mtime" | "nonempty"
     code_check="record",    # "record" | "invalidate" | "off" (for tracker.run)
     float_tol=None,         # None | float | {"param_name": abs_tol} (rel_tol=0.0)
@@ -209,10 +209,11 @@ for chunk in planned_chunks:
 upstream = Manifest.load(
     stage1_dir / "manifest.json",
     workspace=workdir,
-    require_ready=True,   # Raises ManifestNotReadyError unless top-level AND all steps are ready
+    require_ready=True,   # Raises ManifestNotReadyError if failed/running OR stale_steps non-empty
 )
 evfile = upstream.resolve_path(upstream.products["evfile"])
-issues = upstream.verify_outputs(active_only=False)  # [] means all outputs intact on disk
+issues = upstream.verify_outputs()  # [] means all steps ready, non-stale, and outputs intact on disk
+stale = upstream.find_stale_steps()  # {step_id: reason} for any unsynchronized downstream steps
 ```
 
 ## Key Exceptions

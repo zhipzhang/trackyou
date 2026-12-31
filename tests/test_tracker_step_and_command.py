@@ -366,4 +366,6 @@ def test_finish_empty_steps_and_prune_unseen_steps_does_not_delete_files(tmp_pat
         assert list(m.steps.keys()) == ["s1"]
         # Disk file from pruned step is NOT deleted!
         assert f2.exists()
-        assert json.loads(manifest_path.read_text(encoding="utf-8"))["active_steps"] == ["s1"]
+        raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        assert raw_manifest["last_run_steps"] == ["s1"]
+        assert "active_steps" not in raw_manifest

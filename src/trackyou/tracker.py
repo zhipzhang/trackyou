@@ -47,6 +47,7 @@ from trackyou.models import (
     ReuseDecision,
     StepKind,
     StepRecord,
+    find_stale_steps,
 )
 from trackyou.parallel import ExecutorKind, OnCompleteFn, ParallelPool
 from trackyou.paths import (
@@ -501,7 +502,10 @@ class Tracker:
         self.workspace = (
             normalize_lexical_path(workspace) if workspace is not None else self.base_dir
         )
-        self.metadata = dict(metadata) if metadata is not None else {}
+        self._metadata_arg: dict[str, Any] | None = (
+            dict(metadata) if metadata is not None else None
+        )
+        self.metadata = dict(self._metadata_arg) if self._metadata_arg is not None else {}
         self.file_check: FileCheck = validate_file_check(file_check)
         self.code_check: CodeCheck = validate_code_check(code_check)
         self.float_tol: FloatTolerance = float_tol
@@ -531,6 +535,11 @@ class Tracker:
 
         if not self.lock:
             self.previous = self._load_previous()
+            self._sync_previous_metadata()
+
+    def _sync_previous_metadata(self) -> None:
+        if self._metadata_arg is None and self.previous is not None:
+            self.metadata = dict(self.previous.metadata)
 
     def _ensure_open(self) -> None:
         if self.lock and not self._locked and not self.dry_run:
@@ -580,11 +589,13 @@ class Tracker:
             self._locked = True
             try:
                 self.previous = self._load_previous()
+                self._sync_previous_metadata()
             except BaseException:
                 self._release_lock()
                 raise
         elif self.lock and self.dry_run:
             self.previous = self._load_previous()
+            self._sync_previous_metadata()
         self._ctx_tokens.append(_CURRENT_TRACKER.set(self))
         return self
 
@@ -826,13 +837,18 @@ class Tracker:
         else:
             summary = {}
 
+        stale_steps = list(
+            find_stale_steps(merged_steps, self.base_dir, workspace=self.workspace).keys()
+        )
+
         return Manifest(
             name=self.name,
             status=status,
             schema_version=MANIFEST_SCHEMA_VERSION,
             updated_at=utc_now_iso(),
             metadata=dict(self.metadata),
-            active_steps=list(self._active_order),
+            last_run_steps=list(self._active_order),
+            stale_steps=stale_steps,
             steps=merged_steps,
             products=products,
             summary=summary,

@@ -125,11 +125,20 @@ Dependencies (``depends_on`` & Cross-Manifest Loading)
 
 1. **Intra-manifest ``depends_on``**:
 
-   - Validates that every listed upstream step exists and is ``completed`` or
-     ``reused`` (raising :class:`~trackyou.DependencyError` otherwise).
+   - Validates that every listed upstream step exists, is ``completed`` or
+     ``reused``, and is not itself stale along its transitive ``depends_on``
+     chain (raising :class:`~trackyou.DependencyError` otherwise, so skipping a
+     stale intermediate step is caught immediately).
    - Stores portable content digests covering upstream ``outputs`` and JSON
      ``result`` so downstream steps automatically invalidate even when upstream
      steps produce only JSON results and no files.
+   - When an upstream step reruns and changes in a partial/multi-script run,
+     any retained downstream steps whose ``dep_digests`` are now out of sync
+     are recorded in top-level ``stale_steps`` (omitted when empty). While
+     ``stale_steps`` is non-empty, ``Manifest.is_ready`` is ``False``,
+     ``Manifest.load(..., require_ready=True)`` raises
+     :class:`~trackyou.ManifestNotReadyError`, and ``Manifest.verify_outputs()``
+     reports the stale steps.
    - Cascades accurately under ``dry_run=True``: if an upstream step would
      rerun, dependent steps report ``dry_run: upstream step '<id>' would rerun``.
 
